@@ -1,15 +1,23 @@
 ---
 name: rap-generator
-description: "Generate a complete SAP RAP Business Object stack from requirements. Creates all artifacts: database table, CDS root/child view entities, behavior definition (BDEF), behavior implementation class, service definition, and service binding. Use this skill whenever the user wants to create a new RAP BO, build a Fiori app backend, scaffold a RAP service, create an OData service with ABAP Cloud, or says things like 'create a RAP BO for...', 'build a managed BO', 'I need a new business object for...', 'scaffold a RAP service', or 'generate CRUD for...'. This skill targets managed implementation on ABAP Cloud/BTP with strict(2) mode."
+description: "Generate a complete unmanaged SAP RAP Business Object stack from requirements on ABAP Cloud/BTP. Creates all artifacts: database table, CDS view entities, unmanaged behavior definition (BDEF) with handler and saver classes, service definition, and service binding. Use this skill for brownfield RAP on BTP — wrapping existing released BAPIs/APIs behind a RAP facade with full developer control over transactional buffer and persistence. Trigger on: 'create an unmanaged RAP BO', 'wrap a BAPI in RAP', 'unmanaged implementation', 'BAPI facade', 'RAP wrapper for BAPI', 'brownfield RAP', 'unmanaged BO'. This skill targets unmanaged implementation on ABAP Cloud/BTP with strict(2) mode."
 ---
 
-# RAP Business Object Generator
+# RAP Unmanaged Business Object Generator
 
-This skill generates a complete managed RAP Business Object stack on ABAP Cloud/BTP. It uses the VSP MCP tools (WriteSource, CreateTable, Activate, etc.) to create all artifacts directly in the SAP system.
+This skill generates a complete **unmanaged** RAP Business Object stack on ABAP Cloud/BTP. Unlike managed BOs where the framework handles persistence, unmanaged BOs give the developer full control over the transactional buffer, locking, numbering, and persistence (save) logic.
+
+**Typical use case:** Wrapping released BAPIs or APIs behind a RAP facade to expose them as OData services for Fiori apps.
 
 ## When to Use
 
-Use this skill when the user wants to create a new RAP BO from scratch. The user might describe a business entity (e.g., "travel booking", "purchase order", "product catalog") and you need to generate the full stack.
+Use this skill when:
+- The user wants to wrap an existing BAPI or API behind RAP
+- The user needs full control over persistence logic
+- The data source is NOT a simple custom table (e.g., BAPI, external API, legacy code)
+- The user explicitly requests an **unmanaged** implementation type
+
+If the user wants a greenfield BO with custom tables and framework-managed persistence, use the **managed** variant instead (`btp/managed`).
 
 ## Prerequisites
 
@@ -18,56 +26,67 @@ Before starting, verify connectivity:
 2. Call `GetFeatures` to check available capabilities
 3. Confirm the target package exists (use `GetPackage`) or create one with `CreatePackage`
 
+## Key Differences from Managed
+
+| Aspect | Managed | Unmanaged (this skill) |
+|--------|---------|----------------------|
+| BDEF header | `managed implementation in class ...` | `unmanaged implementation in class ...` |
+| Transactional buffer | Framework-managed | Developer-managed (internal table buffer) |
+| CRUD handlers | Only validations/determinations/actions | Must implement `create`, `update`, `delete`, `read` |
+| Saver class | Not needed (framework persists) | Required — `finalize`, `check_before_save`, `save`, `cleanup` |
+| Numbering | `numbering : managed` (framework assigns UUIDs) | `early numbering` or `late numbering` (developer assigns) |
+| Locking | Framework handles | Developer implements `lock` handler |
+| Draft | Easy (`with draft`) | Possible but significantly more complex |
+| Persistence | Framework does INSERT/UPDATE/DELETE | Developer does DB operations or BAPI calls in saver |
+
 ## Workflow Overview
 
-The generation follows the RAP layered architecture, bottom-up:
-
-1. **Database Tables** → persistent storage
+1. **Database Tables** → persistent storage (may already exist for brownfield)
 2. **CDS View Entities** → data model (root + children)
-3. **Behavior Definition** → transactional behavior (BDEF)
-4. **Service Definition** → expose entities
-5. **Service Binding** → bind to OData protocol (manual step in ADT)
+3. **Behavior Definition** → unmanaged transactional behavior
+4. **Behavior Implementation** → handler class (buffer mgmt) + saver class (persistence)
+5. **Service Definition** → expose entities
+6. **Service Binding** → bind to OData protocol (manual step in ADT)
 
 ## Step 1: Gather Requirements
 
 Ask the user for:
-- **Business object name** (e.g., "Travel", "Product", "SalesOrder")
+- **Business object name** (e.g., "Classification", "Material", "SalesOrder")
 - **Namespace or prefix** — This is CRITICAL. Confirm whether the user is using:
   - A **registered SAP namespace** (e.g., `/ABU/`, `/DMO/`, `/MYCORP/`) — enclosed in forward slashes
   - A **customer prefix** (e.g., `Z`, `Y`, `ZMY_`)
   - If not specified, **always ask before generating** — never assume `Z` prefix
-- **Entity structure**: What fields does each entity need? Root entity and any child entities?
-- **Key strategy**: UUID-based (recommended for managed) or external numbering?
-- **Package**: Target package name (e.g., `$TMP` for local, or transportable)
-- **Draft support**: Does the user want draft-enabled BO for Fiori?
-
-If the user is unsure, suggest sensible defaults:
-- UUID key with managed numbering
-- Draft-enabled for Fiori consumption
-- Admin fields (created_by, created_at, last_changed_by, last_changed_at, last_changed_at global)
+- **Data source**: What is the underlying persistence?
+  - Custom database table (brownfield table already exists?)
+  - Released BAPI (which BAPI? what are the parameters?)
+  - Released API class
+- **Entity structure**: Root entity fields, any child entities?
+- **Numbering strategy**:
+  - **Early numbering** — developer assigns keys in the `create` handler (recommended for BAPI wrappers where BAPI returns the key)
+  - **Late numbering** — developer assigns keys in `adjust_numbers` saver method (when key is only known at save time)
+- **Package**: Target package name
+- **Draft support**: Usually NOT used with unmanaged (add significant complexity). Confirm with user.
+- **Locking**: What lock object to use? Or implement custom locking?
 
 ## Step 2: Determine Namespace & Naming Conventions
 
 ### IMPORTANT: Namespace vs. Prefix Detection
 
-Before generating ANY artifact names, you MUST confirm the namespace/prefix with the user. There are two distinct patterns:
+Before generating ANY artifact names, you MUST confirm the namespace/prefix with the user.
 
 **Pattern A — Registered SAP Namespace** (e.g., `/ABU/`, `/DMO/`, `/MYCORP/`):
-- Namespaces are enclosed in forward slashes: `/NAMESPACE/`
 - ALL artifact names start with the namespace
-- The namespace replaces the `Z` prefix entirely
 - Example: `/ABU/TRAVEL`, `/ABU/R_TRAVEL`, `/ABU/BP_R_TRAVEL`
 
 **Pattern B — Customer Prefix** (e.g., `Z`, `Y`, `ZMY_`):
 - Standard Z/Y prefix for customer objects
 - Example: `ZTRAVEL`, `ZR_TRAVEL`, `ZBP_R_TRAVEL`
 
-### Naming Table — With Namespace
+### Naming Table
 
 | Artifact | Namespace Pattern | Namespace Example (`/ABU/`) | Z-Prefix Example |
 |----------|-------------------|----------------------------|------------------|
 | Database table | `/NS/[ENTITY]` | `/ABU/TRAVEL` | `ZTRAVEL` |
-| Draft table | `/NS/D_[ENTITY]` | `/ABU/D_TRAVEL` | `ZTRAVEL_D` |
 | CDS root view entity | `/NS/R_[ENTITY]` | `/ABU/R_TRAVEL` | `ZR_TRAVEL` |
 | CDS child view entity | `/NS/R_[CHILD]` | `/ABU/R_BOOKING` | `ZR_BOOKING` |
 | CDS projection (root) | `/NS/C_[ENTITY]` | `/ABU/C_TRAVEL` | `ZC_TRAVEL` |
@@ -76,40 +95,25 @@ Before generating ANY artifact names, you MUST confirm the namespace/prefix with
 | Behavior pool | `/NS/BP_R_[ENTITY]` | `/ABU/BP_R_TRAVEL` | `ZBP_R_TRAVEL` |
 | Service definition | `/NS/UI_[ENTITY]` | `/ABU/UI_TRAVEL` | `ZUI_TRAVEL` |
 | Service binding | `/NS/UI_[ENTITY]_O4` | `/ABU/UI_TRAVEL_O4` | `ZUI_TRAVEL_O4` |
-| Metadata extension | `/NS/C_[ENTITY]` | `/ABU/C_TRAVEL` | `ZC_TRAVEL` |
-
-The `_R_` prefix denotes the interface/root layer, `_C_` the consumption/projection layer.
-
-### Namespace Considerations
-
-- **Max name length**: ABAP object names have a 30-character limit. Namespaces consume characters (e.g., `/ABU/` = 5 chars), so keep entity names shorter when using namespaces.
-- **Package alignment**: Namespace objects typically belong to packages within the same namespace (e.g., `/ABU/TRAVEL_PKG`). Verify the target package exists and is within the namespace.
-- **Transport layer**: Namespace objects are always transportable — they cannot go in `$TMP`. Ensure the user has a transport request ready.
-- **Escaping in source**: In CDS and ABAP source code, namespace object names must be used exactly as-is with the slashes (e.g., `define root view entity /ABU/R_TRAVEL`). No escaping is needed in DDL or ABAP.
-- **Behavior pool reference**: In the BDEF, the class reference uses the full namespace: `managed implementation in class /ABU/BP_R_TRAVEL unique;`
 
 ## Step 3: Create Database Tables
 
-Use `CreateTable` for each entity. Always include admin fields for managed BOs.
+For unmanaged BOs, the database table may **already exist** (brownfield). If wrapping BAPIs, the BAPI handles persistence — you may still need a table for the transactional buffer, or you can use an in-memory buffer (internal tables in the handler class).
 
-> **Namespace note**: Replace `ZTRAVEL` with `/ABU/TRAVEL` (or your namespace equivalent) throughout all examples below if using a registered namespace. Namespace tables **cannot** use `$TMP` — provide a transportable package and transport request.
+If creating new tables, use `CreateTable`. The table structure for unmanaged is similar to managed, but:
+- **No managed numbering** — keys can be business keys (e.g., NUMC) rather than UUIDs
+- **Admin fields** are still recommended for etag support
 
-**Root entity table pattern (Z-prefix):**
+**Root entity table pattern:**
 ```json
 {
-  "name": "ZTRAVEL",
-  "description": "Travel root entity",
+  "name": "ZCLASSIFICATION",
+  "description": "Classification root entity",
   "fields": "[
-    {\"name\": \"TRAVEL_UUID\", \"type\": \"UUID\", \"key\": true},
-    {\"name\": \"TRAVEL_ID\", \"type\": \"NUMC8\"},
-    {\"name\": \"AGENCY_ID\", \"type\": \"NUMC6\"},
-    {\"name\": \"CUSTOMER_ID\", \"type\": \"NUMC6\"},
-    {\"name\": \"BEGIN_DATE\", \"type\": \"DATS\"},
-    {\"name\": \"END_DATE\", \"type\": \"DATS\"},
-    {\"name\": \"TOTAL_PRICE\", \"type\": \"DEC16_2\"},
-    {\"name\": \"CURRENCY_CODE\", \"type\": \"CHAR3\"},
+    {\"name\": \"CLASS_ID\", \"type\": \"NUMC10\", \"key\": true},
+    {\"name\": \"CLASS_TYPE\", \"type\": \"CHAR2\"},
     {\"name\": \"DESCRIPTION\", \"type\": \"CHAR256\"},
-    {\"name\": \"OVERALL_STATUS\", \"type\": \"CHAR1\"},
+    {\"name\": \"STATUS\", \"type\": \"CHAR1\"},
     {\"name\": \"CREATED_BY\", \"type\": \"CHAR12\"},
     {\"name\": \"CREATED_AT\", \"type\": \"TIMESTAMPL\"},
     {\"name\": \"LOCAL_LAST_CHANGED_BY\", \"type\": \"CHAR12\"},
@@ -120,65 +124,24 @@ Use `CreateTable` for each entity. Always include admin fields for managed BOs.
 }
 ```
 
-**Root entity table pattern (namespace — e.g., `/ABU/`):**
-```json
-{
-  "name": "/ABU/TRAVEL",
-  "description": "Travel root entity",
-  "fields": "[
-    {\"name\": \"TRAVEL_UUID\", \"type\": \"UUID\", \"key\": true},
-    ...same fields as above...
-  ]",
-  "package": "/ABU/TRAVEL_PKG",
-  "transport": "A4HK900123"
-}
-```
-
-**Child entity table pattern:**
-Include the parent UUID as a foreign key field:
-```json
-{
-  "name": "ZBOOKING",
-  "description": "Booking child entity",
-  "fields": "[
-    {\"name\": \"BOOKING_UUID\", \"type\": \"UUID\", \"key\": true},
-    {\"name\": \"TRAVEL_UUID\", \"type\": \"UUID\"},
-    {\"name\": \"BOOKING_ID\", \"type\": \"NUMC4\"},
-    ...admin fields...
-  ]"
-}
-```
-
-**Draft table:**
-For draft-enabled BOs, create a draft table mirroring the main table plus the draft admin include. The draft table must have the same fields as the CDS entity (using alias names), plus a `DRAFTUUID` field for late numbering scenarios. Since `CreateTable` doesn't support the draft admin include directly, note that the draft table will be created by the framework when you activate the BDEF with `with draft` — so you can skip manual draft table creation if using managed numbering.
+Note: For BAPI wrappers, you typically do NOT create a database table — the BAPI itself manages persistence. Your transactional buffer is an internal table in the handler class.
 
 ## Step 4: Create CDS View Entities
 
-Use `WriteSource` with `object_type: "DDLS"` to create CDS views.
+CDS views are largely the same as managed. Use `WriteSource` with `object_type: "DDLS"`.
 
-**Root CDS view entity pattern:**
-
-> Substitute all `Z`-prefixed names with namespace equivalents when applicable.
-> For namespace `/ABU/`: `ZR_TRAVEL` → `/ABU/R_TRAVEL`, `ztravel` → `/abu/travel`, `ZR_BOOKING` → `/ABU/R_BOOKING`
-
+**Root CDS view entity:**
 ```
 @AccessControl.authorizationCheck: #NOT_REQUIRED
-@EndUserText.label: 'Travel - Root Entity'
-define root view entity ZR_TRAVEL
-  as select from ztravel
-  composition [0..*] of ZR_BOOKING as _Booking
+@EndUserText.label: 'Classification - Root Entity'
+define root view entity ZR_CLASSIFICATION
+  as select from zclassification
+  composition [0..*] of ZR_CLASSCHAR as _Characteristic
 {
-  key travel_uuid          as TravelUUID,
-      travel_id            as TravelID,
-      agency_id            as AgencyID,
-      customer_id          as CustomerID,
-      begin_date           as BeginDate,
-      end_date             as EndDate,
-      @Semantics.amount.currencyCode: 'CurrencyCode'
-      total_price          as TotalPrice,
-      currency_code        as CurrencyCode,
+  key class_id             as ClassID,
+      class_type           as ClassType,
       description          as Description,
-      overall_status       as OverallStatus,
+      status               as Status,
 
       @Semantics.user.createdBy: true
       created_by           as CreatedBy,
@@ -191,109 +154,55 @@ define root view entity ZR_TRAVEL
       @Semantics.systemDateTime.lastChangedAt: true
       last_changed_at      as LastChangedAt,
 
-      _Booking
+      _Characteristic
 }
 ```
 
-**Child CDS view entity pattern:**
-```
-@AccessControl.authorizationCheck: #NOT_REQUIRED
-@EndUserText.label: 'Booking - Child Entity'
-define view entity ZR_BOOKING
-  as select from zbooking
-  association to parent ZR_TRAVEL as _Travel
-    on $projection.TravelUUID = _Travel.TravelUUID
-{
-  key booking_uuid         as BookingUUID,
-      travel_uuid          as TravelUUID,
-      booking_id           as BookingID,
-      ...fields...,
-
-      @Semantics.user.createdBy: true
-      created_by           as CreatedBy,
-      @Semantics.systemDateTime.createdAt: true
-      created_at           as CreatedAt,
-      @Semantics.user.localInstanceLastChangedBy: true
-      local_last_changed_by as LocalLastChangedBy,
-      @Semantics.systemDateTime.localInstanceLastChangedAt: true
-      local_last_changed_at as LocalLastChangedAt,
-      @Semantics.systemDateTime.lastChangedAt: true
-      last_changed_at      as LastChangedAt,
-
-      _Travel
-}
-```
-
-**Key annotations to include:**
-- `@Semantics.user.createdBy` / `localInstanceLastChangedBy` — for admin field automation
-- `@Semantics.systemDateTime.createdAt` / `localInstanceLastChangedAt` / `lastChangedAt` — timestamps
-- `@Semantics.amount.currencyCode` — for currency fields
-- `@Semantics.quantity.unitOfMeasure` — for quantity fields
+**Key difference from managed:** The key field is a business key (e.g., `ClassID` of type NUMC) rather than a UUID. This is typical for unmanaged BOs wrapping legacy data.
 
 ## Step 5: Create Behavior Definition
 
 Use `WriteSource` with `object_type: "BDEF"`.
 
-**Managed BDEF pattern (with draft):**
-
-> For namespace `/ABU/`: use `managed implementation in class /ABU/BP_R_TRAVEL unique;`,
-> `define behavior for /ABU/R_TRAVEL alias Travel`, `persistent table /abu/travel`,
-> `draft table /abu/d_travel`, etc.
-
+**Unmanaged BDEF pattern (with early numbering):**
 ```
-managed implementation in class ZBP_R_TRAVEL unique;
+unmanaged implementation in class ZBP_R_CLASSIFICATION unique;
 strict ( 2 );
-with draft;
 
-define behavior for ZR_TRAVEL alias Travel
-persistent table ztravel
-draft table ztravel_d
+define behavior for ZR_CLASSIFICATION alias Classification
+persistent table zclassification
 etag master LocalLastChangedAt
-lock master total etag LastChangedAt
+lock master
 authorization master ( global )
+early numbering
 
 {
   field ( readonly )
-    TravelUUID,
     CreatedBy,
     CreatedAt,
     LocalLastChangedBy,
     LocalLastChangedAt,
     LastChangedAt;
 
-  field ( numbering : managed )
-    TravelUUID;
+  field ( readonly : update )
+    ClassID;
 
   field ( mandatory )
-    AgencyID,
-    CustomerID,
-    BeginDate,
-    EndDate;
+    ClassType,
+    Description;
 
   create;
   update;
   delete;
 
-  draft action Resume;
-  draft action Edit;
-  draft action Activate optimized;
-  draft action Discard;
-  draft determine action Prepare;
+  association _Characteristic { create; }
 
-  association _Booking { create; with draft; }
-
-  mapping for ztravel corresponding
+  mapping for zclassification corresponding
   {
-    TravelUUID = travel_uuid;
-    TravelID = travel_id;
-    AgencyID = agency_id;
-    CustomerID = customer_id;
-    BeginDate = begin_date;
-    EndDate = end_date;
-    TotalPrice = total_price;
-    CurrencyCode = currency_code;
+    ClassID = class_id;
+    ClassType = class_type;
     Description = description;
-    OverallStatus = overall_status;
+    Status = status;
     CreatedBy = created_by;
     CreatedAt = created_at;
     LocalLastChangedBy = local_last_changed_by;
@@ -302,122 +211,329 @@ authorization master ( global )
   }
 }
 
-define behavior for ZR_BOOKING alias Booking
-persistent table zbooking
-draft table zbooking_d
+define behavior for ZR_CLASSCHAR alias Characteristic
+persistent table zclasschar
 etag master LocalLastChangedAt
-lock dependent by _Travel
-authorization dependent by _Travel
+lock dependent by _Classification
+authorization dependent by _Classification
+early numbering
 
 {
   field ( readonly )
-    BookingUUID,
-    TravelUUID;
+    ClassID;
 
-  field ( numbering : managed )
-    BookingUUID;
+  field ( readonly : update )
+    CharID;
 
   update;
   delete;
 
-  determination setBookingID on modify { create; }
+  association _Classification;
 
-  mapping for zbooking corresponding
+  mapping for zclasschar corresponding
   {
-    BookingUUID = booking_uuid;
-    TravelUUID = travel_uuid;
-    BookingID = booking_id;
-    ...
+    ClassID = class_id;
+    CharID = char_id;
   }
 }
 ```
 
-**Key BDEF decisions:**
-- Use `strict ( 2 )` — latest strict mode for ABAP Cloud
-- Use `numbering : managed` for UUID keys — framework handles key generation
-- Root entity gets `lock master`, children get `lock dependent by _Parent`
-- Root entity gets `etag master` + `total etag`, children get `etag master` only
-- For draft: add `with draft;` in header and `draft table` + draft actions on root
-- Child entities need `with draft;` on the association in the parent
-- `mapping for ... corresponding` maps CDS aliases to DB table field names
+**Key BDEF decisions for unmanaged:**
+- Use `unmanaged implementation in class ...` — developer handles everything
+- Use `strict ( 2 )` — still required for ABAP Cloud
+- Use `early numbering` — developer assigns keys in the CREATE handler
+- Use `late numbering` — developer assigns keys in `adjust_numbers` saver method (use when key comes from BAPI call at save time)
+- **No `with draft`** — draft adds major complexity to unmanaged; only add if explicitly required
+- **No `numbering : managed`** — framework does not assign keys
+- Root entity gets `lock master` — developer must implement the `lock` handler method
+- `mapping for ... corresponding` is still used for DB table mapping
+- If wrapping a BAPI (no persistent table), you can omit `persistent table` and `mapping` — but then you must handle all persistence in the saver class
 
 ## Step 6: Create Behavior Implementation
 
-Use `WriteSource` with `object_type: "CLAS"` to create the behavior pool class.
+This is where unmanaged differs dramatically from managed. The behavior pool needs:
+1. **Handler class** — manages the transactional buffer + implements CRUD + lock
+2. **Saver class** — persists data from buffer to database (or calls BAPI)
 
-For a basic managed BO with no custom logic, the class can be minimal:
+Use `WriteSource` with `object_type: "CLAS"`.
 
-> For namespace `/ABU/`: class name becomes `/abu/bp_r_travel`, BDEF reference becomes `/abu/r_travel`.
-> Note: ABAP class names in source code are case-insensitive but conventionally lowercase for namespace objects.
-
-**Z-prefix:**
+**Global class (behavior pool):**
 ```abap
-CLASS zbp_r_travel DEFINITION PUBLIC ABSTRACT FINAL
-  FOR BEHAVIOR OF zr_travel.
+CLASS zbp_r_classification DEFINITION PUBLIC ABSTRACT FINAL
+  FOR BEHAVIOR OF zr_classification.
+  PUBLIC SECTION.
+    " Transactional buffer — shared between handler and saver
+    CLASS-DATA: gt_buffer_create TYPE TABLE OF zclassification,
+                gt_buffer_update TYPE TABLE OF zclassification,
+                gt_buffer_delete TYPE TABLE OF zclassification.
 ENDCLASS.
 
-CLASS zbp_r_travel IMPLEMENTATION.
+CLASS zbp_r_classification IMPLEMENTATION.
 ENDCLASS.
 ```
 
-**Namespace (`/ABU/`):**
+**Handler class (CCIMP include — Local Types):**
 ```abap
-CLASS /abu/bp_r_travel DEFINITION PUBLIC ABSTRACT FINAL
-  FOR BEHAVIOR OF /abu/r_travel.
-ENDCLASS.
-
-CLASS /abu/bp_r_travel IMPLEMENTATION.
-ENDCLASS.
-```
-
-The local handler class goes in the CCIMP include (use `WriteSource` with `include: "implementations"`).
-The local handler class is the same regardless of namespace — it references the BDEF alias, not the full object name:
-```abap
-CLASS lhc_Travel DEFINITION INHERITING FROM cl_abap_behavior_handler.
+CLASS lhc_Classification DEFINITION INHERITING FROM cl_abap_behavior_handler.
   PRIVATE SECTION.
+    METHODS create FOR MODIFY
+      IMPORTING entities FOR CREATE Classification.
+    METHODS update FOR MODIFY
+      IMPORTING entities FOR UPDATE Classification.
+    METHODS delete FOR MODIFY
+      IMPORTING keys FOR DELETE Classification.
+    METHODS read FOR READ
+      IMPORTING keys FOR READ Classification RESULT result.
+    METHODS lock FOR LOCK
+      IMPORTING keys FOR LOCK Classification.
     METHODS get_global_authorizations FOR GLOBAL AUTHORIZATION
-      IMPORTING REQUEST requested_authorizations FOR Travel RESULT result.
+      IMPORTING REQUEST requested_authorizations FOR Classification RESULT result.
 ENDCLASS.
 
-CLASS lhc_Travel IMPLEMENTATION.
+CLASS lhc_Classification IMPLEMENTATION.
+
+  METHOD create.
+    " Assign keys (early numbering)
+    DATA(lv_next_id) = '0000000000'.
+    SELECT MAX( class_id ) FROM zclassification INTO @DATA(lv_max_id).
+    lv_next_id = lv_max_id.
+
+    LOOP AT entities ASSIGNING FIELD-SYMBOL(<entity>).
+      lv_next_id += 1.
+
+      " Build buffer entry
+      DATA(ls_buffer) = CORRESPONDING zclassification( <entity> MAPPING
+        class_id = ClassID
+        class_type = ClassType
+        description = Description
+        status = Status
+      ).
+      ls_buffer-class_id = lv_next_id.
+      ls_buffer-created_by = cl_abap_context_info=>get_user_technical_name( ).
+      ls_buffer-created_at = cl_abap_context_info=>get_system_date( ).
+      ls_buffer-local_last_changed_by = cl_abap_context_info=>get_user_technical_name( ).
+      ls_buffer-local_last_changed_at = cl_abap_context_info=>get_system_date( ).
+      ls_buffer-last_changed_at = cl_abap_context_info=>get_system_date( ).
+
+      " Add to create buffer
+      APPEND ls_buffer TO zbp_r_classification=>gt_buffer_create.
+
+      " Return mapped keys
+      APPEND VALUE #(
+        %cid      = <entity>-%cid
+        ClassID   = lv_next_id
+      ) TO mapped-classification.
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD update.
+    LOOP AT entities ASSIGNING FIELD-SYMBOL(<entity>).
+      " Read current state from DB or buffer
+      DATA(ls_buffer) = VALUE zclassification( ).
+
+      " Check create buffer first
+      READ TABLE zbp_r_classification=>gt_buffer_create
+        WITH KEY class_id = <entity>-ClassID
+        INTO ls_buffer.
+      IF sy-subrc <> 0.
+        " Read from DB
+        SELECT SINGLE * FROM zclassification
+          WHERE class_id = @<entity>-ClassID
+          INTO @ls_buffer.
+      ENDIF.
+
+      " Apply changes (respect %control flags)
+      IF <entity>-%control-ClassType = if_abap_behv=>mk-on.
+        ls_buffer-class_type = <entity>-ClassType.
+      ENDIF.
+      IF <entity>-%control-Description = if_abap_behv=>mk-on.
+        ls_buffer-description = <entity>-Description.
+      ENDIF.
+      IF <entity>-%control-Status = if_abap_behv=>mk-on.
+        ls_buffer-status = <entity>-Status.
+      ENDIF.
+
+      ls_buffer-local_last_changed_by = cl_abap_context_info=>get_user_technical_name( ).
+      ls_buffer-local_last_changed_at = cl_abap_context_info=>get_system_date( ).
+      ls_buffer-last_changed_at = cl_abap_context_info=>get_system_date( ).
+
+      " Add to update buffer
+      APPEND ls_buffer TO zbp_r_classification=>gt_buffer_update.
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD delete.
+    LOOP AT keys ASSIGNING FIELD-SYMBOL(<key>).
+      APPEND VALUE zclassification( class_id = <key>-ClassID )
+        TO zbp_r_classification=>gt_buffer_delete.
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD read.
+    LOOP AT keys ASSIGNING FIELD-SYMBOL(<key>).
+      " Check buffer first, then DB
+      DATA(ls_data) = VALUE zclassification( ).
+      READ TABLE zbp_r_classification=>gt_buffer_create
+        WITH KEY class_id = <key>-ClassID INTO ls_data.
+      IF sy-subrc <> 0.
+        SELECT SINGLE * FROM zclassification
+          WHERE class_id = @<key>-ClassID INTO @ls_data.
+      ENDIF.
+
+      IF sy-subrc = 0.
+        APPEND CORRESPONDING #( ls_data MAPPING
+          ClassID = class_id
+          ClassType = class_type
+          Description = description
+          Status = status
+          CreatedBy = created_by
+          CreatedAt = created_at
+          LocalLastChangedBy = local_last_changed_by
+          LocalLastChangedAt = local_last_changed_at
+          LastChangedAt = last_changed_at
+        ) TO result.
+      ELSE.
+        APPEND VALUE #( %tky = <key>-%tky %fail-cause = if_abap_behv=>cause-not_found )
+          TO failed-classification.
+      ENDIF.
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD lock.
+    " Implement locking — use a lock object or released API
+    " For BTP, consider using cl_abap_lock_object_factory
+    " or manage locks via your own lock table
+    LOOP AT keys ASSIGNING FIELD-SYMBOL(<key>).
+      " Example: Enqueue lock (simplified)
+      " TRY.
+      "   cl_abap_lock_object_factory=>get_instance(
+      "     iv_name = 'E_ZCLASSIFICATION'
+      "   )->enqueue(
+      "     it_table_mode = VALUE #( ( table_name = 'ZCLASSIFICATION' ) )
+      "     it_parameter  = VALUE #( ( name = 'CLASS_ID' value = <key>-ClassID ) )
+      "   ).
+      " CATCH cx_abap_foreign_lock cx_abap_lock_failure.
+      "   APPEND VALUE #( %tky = <key>-%tky ) TO failed-classification.
+      "   APPEND VALUE #( %tky = <key>-%tky
+      "     %msg = new_message_with_text( severity = if_abap_behv_message=>severity-error
+      "                                   text = 'Object is locked by another user' )
+      "   ) TO reported-classification.
+      " ENDTRY.
+    ENDLOOP.
+  ENDMETHOD.
+
   METHOD get_global_authorizations.
-    " Placeholder - implement authorization checks
     result = VALUE #( %create = if_abap_behv=>auth-allowed
                       %update = if_abap_behv=>auth-allowed
                       %delete = if_abap_behv=>auth-allowed ).
   ENDMETHOD.
+
 ENDCLASS.
 ```
 
+**Saver class (also in CCIMP include):**
+```abap
+CLASS lsc_Classification DEFINITION INHERITING FROM cl_abap_behavior_saver.
+  PROTECTED SECTION.
+    METHODS finalize REDEFINITION.
+    METHODS check_before_save REDEFINITION.
+    METHODS save REDEFINITION.
+    METHODS cleanup REDEFINITION.
+    METHODS cleanup_finalize REDEFINITION.
+ENDCLASS.
+
+CLASS lsc_Classification IMPLEMENTATION.
+
+  METHOD finalize.
+    " Final calculations before save
+    " Run any cross-BO consistency checks here
+  ENDMETHOD.
+
+  METHOD check_before_save.
+    " Last check before committing — set raised_exception = abap_true to prevent save
+  ENDMETHOD.
+
+  METHOD save.
+    " === PERSIST DATA TO DATABASE ===
+    " This is where you write to DB tables or call BAPIs
+
+    " Process creates
+    IF zbp_r_classification=>gt_buffer_create IS NOT INITIAL.
+      INSERT zclassification FROM TABLE @zbp_r_classification=>gt_buffer_create.
+    ENDIF.
+
+    " Process updates
+    LOOP AT zbp_r_classification=>gt_buffer_update INTO DATA(ls_update).
+      UPDATE zclassification FROM @ls_update.
+    ENDLOOP.
+
+    " Process deletes
+    LOOP AT zbp_r_classification=>gt_buffer_delete INTO DATA(ls_delete).
+      DELETE FROM zclassification WHERE class_id = @ls_delete-class_id.
+    ENDLOOP.
+  ENDMETHOD.
+
+  METHOD cleanup.
+    " Clear transactional buffer after successful save
+    CLEAR: zbp_r_classification=>gt_buffer_create,
+           zbp_r_classification=>gt_buffer_update,
+           zbp_r_classification=>gt_buffer_delete.
+  ENDMETHOD.
+
+  METHOD cleanup_finalize.
+    " Clear buffer if finalize or check_before_save failed
+    CLEAR: zbp_r_classification=>gt_buffer_create,
+           zbp_r_classification=>gt_buffer_update,
+           zbp_r_classification=>gt_buffer_delete.
+  ENDMETHOD.
+
+ENDCLASS.
+```
+
+### BAPI Wrapper Variant
+
+If wrapping a BAPI instead of direct DB access, the saver `save` method calls the BAPI:
+
+```abap
+METHOD save.
+  " Process creates — call BAPI
+  LOOP AT zbp_r_classification=>gt_buffer_create INTO DATA(ls_create).
+    " Map buffer to BAPI parameters
+    " CALL FUNCTION 'BAPI_CLASSIFICATION_CREATE'  (released wrapper)
+    " Handle BAPI return messages
+  ENDLOOP.
+
+  " Process updates
+  LOOP AT zbp_r_classification=>gt_buffer_update INTO DATA(ls_update).
+    " CALL FUNCTION 'BAPI_CLASSIFICATION_CHANGE'
+  ENDLOOP.
+
+  " Process deletes
+  LOOP AT zbp_r_classification=>gt_buffer_delete INTO DATA(ls_delete).
+    " CALL FUNCTION 'BAPI_CLASSIFICATION_DELETE'
+  ENDLOOP.
+ENDMETHOD.
+```
+
+**IMPORTANT for ABAP Cloud:** Only **released** BAPIs/function modules can be called. Use `SearchObject` to check if the BAPI has a C1 release contract. If not, you may need to use a released API class instead.
+
 ## Step 7: Create Service Definition
 
-Use `WriteSource` with `object_type: "SRVD"`.
+Same as managed — use `WriteSource` with `object_type: "SRVD"`.
 
-**Z-prefix:**
 ```
-@EndUserText.label: 'Travel Service Definition'
-define service ZUI_TRAVEL {
-  expose ZR_TRAVEL as Travel;
-  expose ZR_BOOKING as Booking;
+@EndUserText.label: 'Classification Service Definition'
+define service ZUI_CLASSIFICATION {
+  expose ZR_CLASSIFICATION as Classification;
+  expose ZR_CLASSCHAR as Characteristic;
 }
 ```
-
-**Namespace (`/ABU/`):**
-```
-@EndUserText.label: 'Travel Service Definition'
-define service /ABU/UI_TRAVEL {
-  expose /ABU/R_TRAVEL as Travel;
-  expose /ABU/R_BOOKING as Booking;
-}
-```
-
-If using projections, expose the projection views (e.g., `ZC_TRAVEL` / `/ABU/C_TRAVEL`) instead.
 
 ## Step 8: Activate All
 
-Use `ActivatePackage` to activate all objects in the target package, or activate individually in dependency order:
+Use `ActivatePackage` or activate individually in dependency order:
 1. Database tables
-2. CDS view entities (parent before child if there are forward references)
+2. CDS view entities (parent before child)
 3. Behavior definition
 4. Behavior implementation class
 5. Service definition
@@ -425,9 +541,9 @@ Use `ActivatePackage` to activate all objects in the target package, or activate
 ## Step 9: Verify
 
 After activation:
-1. Use `SyntaxCheck` on each artifact to confirm no errors
-2. Use `RunATCCheck` on the behavior class for quality
-3. Inform the user that the **Service Binding** must be created manually in ADT (or Eclipse) since there is no ADT REST API for creating service bindings programmatically
+1. Use `SyntaxCheck` on each artifact
+2. Use `RunATCCheck` on the behavior class
+3. Inform the user that the **Service Binding** must be created manually in ADT
 4. Provide the user with a summary of all created objects
 
 ## Post-Generation Guidance
@@ -435,15 +551,17 @@ After activation:
 After generating the base stack, suggest next steps:
 - Add **validations** and **determinations** (see `rap-behavior` skill)
 - Add **CDS annotations** for Fiori UI (see `rap-cds` skill)
-- Create **ABAP Unit tests** (see `rap-testing` skill)
+- Create **ABAP Unit tests** — unmanaged testing requires buffer mocking (see `rap-testing` skill)
 - Create the **Service Binding** in ADT and preview the Fiori app
 - Add **CDS metadata extensions** for UI layout
+- Consider adding **late numbering** if keys are only available at save time
 
 ## Error Handling
 
-Common issues during generation:
-- **Name conflicts**: Use `SearchObject` to check if names already exist
-- **Activation errors**: Check syntax with `SyntaxCheck` before activating
-- **Missing packages**: Create with `CreatePackage` first
-- **Field type mismatches**: Ensure CDS aliases match BDEF mapping entries
-- **Draft table issues**: Let the framework generate draft tables when possible
+Common issues during unmanaged BO generation:
+- **Buffer inconsistency**: Ensure create/update/delete buffers don't overlap — check create buffer before reading DB in update handler
+- **Lock handling**: Missing lock implementation causes concurrent edit issues
+- **Saver sequence**: `finalize` → `check_before_save` → `save` → `cleanup`. If any step fails, `cleanup_finalize` is called instead of `cleanup`
+- **%control flags**: In `update` handler, always check `%control` flags before overwriting field values
+- **BAPI return messages**: Map BAPI `RETURN` table entries to RAP `reported` parameter using `new_message_with_text()`
+- **Released API check**: On ABAP Cloud, only released objects can be used — verify with `SearchObject`

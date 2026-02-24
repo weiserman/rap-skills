@@ -1,11 +1,22 @@
 ---
 name: rap-cds
-description: "CDS view entity development for SAP RAP on ABAP Cloud/BTP. Covers creating and modifying CDS root view entities, child view entities, projection views, and metadata extensions with proper annotations for Fiori UI, search help, value help, and OData. Use this skill whenever the user wants to create or modify CDS views, add annotations, build data models, define associations/compositions, create projection views, or add metadata extensions. Trigger on: 'CDS view', 'annotations', 'data model', 'view entity', 'projection', 'metadata extension', '@UI', '@Search', 'value help', 'composition', 'association'."
+description: "CDS view entity development for unmanaged SAP RAP on ABAP Cloud/BTP. Covers creating and modifying CDS root view entities, child view entities, projection views, and metadata extensions with proper annotations for Fiori UI, search help, value help, and OData. Use this skill whenever the user wants to create or modify CDS views, add annotations, build data models, define associations/compositions, create projection views, or add metadata extensions. Trigger on: 'CDS view', 'annotations', 'data model', 'view entity', 'projection', 'metadata extension', '@UI', '@Search', 'value help', 'composition', 'association'."
 ---
 
-# RAP CDS View Entity Development
+# RAP CDS View Entity Development (Unmanaged)
 
-This skill helps create and modify CDS view entities for RAP Business Objects on ABAP Cloud/BTP, with proper annotations for Fiori Elements UI rendering.
+This skill helps create and modify CDS view entities for **unmanaged** RAP Business Objects on ABAP Cloud/BTP, with proper annotations for Fiori Elements UI rendering.
+
+## Key Difference from Managed CDS
+
+CDS view entities for unmanaged BOs are **nearly identical** to managed BOs. The main differences are:
+
+1. **Key fields** — Unmanaged BOs typically use **business keys** (NUMC, CHAR) rather than UUIDs, since the developer manages numbering
+2. **No draft tables** — Unmanaged BOs typically don't use draft (if they do, draft tables are managed separately)
+3. **`provider contract transactional_query`** — Still used on projections, works the same way
+4. **Associations** — Same composition/association patterns apply
+
+Everything else — annotations, projections, metadata extensions — is the same.
 
 ## Tools Used
 
@@ -19,57 +30,80 @@ This skill helps create and modify CDS view entities for RAP Business Objects on
 
 ## CDS View Entity Types in RAP
 
-RAP uses a layered CDS architecture:
+RAP uses a layered CDS architecture (same as managed):
 
 ### 1. Interface View Entities (R-layer)
-The core data model, prefix `_R_` or `_I_`. These define the business object structure.
-
 ```sql
-define root view entity ZR_TRAVEL
-  as select from ztravel
-  composition [0..*] of ZR_BOOKING as _Booking
+define root view entity ZR_CLASSIFICATION
+  as select from zclassification
+  composition [0..*] of ZR_CLASSCHAR as _Characteristic
 { ... }
 ```
 
 ### 2. Projection View Entities (C-layer)
-Service-specific projections, prefix `_C_`. These adapt the interface layer for specific consumers.
-
 ```sql
-define root view entity ZC_TRAVEL
+define root view entity ZC_CLASSIFICATION
   provider contract transactional_query
-  as projection on ZR_TRAVEL
+  as projection on ZR_CLASSIFICATION
 { ... }
 ```
 
 ### 3. CDS Metadata Extensions
-Separate annotation files that decouple UI metadata from the core data model.
-
 ```sql
 @Metadata.layer: #CONSUMER
-annotate view ZC_TRAVEL with
+annotate view ZC_CLASSIFICATION with
 { ... }
 ```
 
+## Root View Entity Pattern (Unmanaged)
+
+Note the **business key** instead of UUID:
+
+```sql
+@AccessControl.authorizationCheck: #NOT_REQUIRED
+@EndUserText.label: 'Classification - Root Entity'
+define root view entity ZR_CLASSIFICATION
+  as select from zclassification
+  composition [0..*] of ZR_CLASSCHAR as _Characteristic
+{
+  key class_id             as ClassID,
+      class_type           as ClassType,
+      description          as Description,
+      status               as Status,
+
+      @Semantics.user.createdBy: true
+      created_by           as CreatedBy,
+      @Semantics.systemDateTime.createdAt: true
+      created_at           as CreatedAt,
+      @Semantics.user.localInstanceLastChangedBy: true
+      local_last_changed_by as LocalLastChangedBy,
+      @Semantics.systemDateTime.localInstanceLastChangedAt: true
+      local_last_changed_at as LocalLastChangedAt,
+      @Semantics.systemDateTime.lastChangedAt: true
+      last_changed_at      as LastChangedAt,
+
+      _Characteristic
+}
+```
+
+**Key differences from managed:**
+- `key class_id as ClassID` — business key (NUMC/CHAR), not UUID
+- Admin field annotations remain the same — the unmanaged handler fills these
+- Composition pattern is identical
+
 ## Composition and Association Patterns
+
+Same as managed — these are CDS features independent of implementation type:
 
 ### Root to Child (Composition)
 ```sql
-// In root entity
-composition [0..*] of ZR_BOOKING as _Booking
-
-// In child entity
-association to parent ZR_TRAVEL as _Travel
-  on $projection.TravelUUID = _Travel.TravelUUID
+composition [0..*] of ZR_CLASSCHAR as _Characteristic
 ```
 
-### Child to Grandchild
+### Child to Parent
 ```sql
-// In child entity
-composition [0..*] of ZR_BOOKING_SUPPLEMENT as _BookingSupplement
-
-// In grandchild entity
-association to parent ZR_BOOKING as _Booking
-  on $projection.BookingUUID = _Booking.BookingUUID
+association to parent ZR_CLASSIFICATION as _Classification
+  on $projection.ClassID = _Classification.ClassID
 ```
 
 ### Cross-BO Associations
@@ -78,17 +112,17 @@ association [0..1] to I_Currency as _Currency
   on $projection.CurrencyCode = _Currency.Currency
 ```
 
-### Cardinality Options
-- `[0..1]` — zero or one (optional to-one)
-- `[1..1]` or `[1]` — exactly one (mandatory to-one)
-- `[0..*]` or `[*]` — zero or many (to-many)
+### Cardinality
+- `[0..1]` — zero or one
+- `[1..1]` or `[1]` — exactly one
+- `[0..*]` or `[*]` — zero or many
 - `[1..*]` — one or many
 
 ## Essential Annotations
 
 ### Semantic Annotations (Interface Layer)
 
-These annotations enable the RAP framework to handle admin fields automatically in managed BOs:
+Same as managed — the unmanaged handler must populate these fields:
 
 ```sql
 @Semantics.user.createdBy: true
@@ -107,6 +141,8 @@ local_last_changed_at as LocalLastChangedAt,
 last_changed_at as LastChangedAt,
 ```
 
+**IMPORTANT for unmanaged:** In managed BOs, the framework auto-fills these. In unmanaged BOs, YOUR handler code must explicitly set `created_by`, `created_at`, etc. in the create/update handlers. The annotations still matter for etag and optimistic concurrency control.
+
 ### Amount and Quantity
 ```sql
 @Semantics.amount.currencyCode: 'CurrencyCode'
@@ -116,67 +152,47 @@ total_price as TotalPrice,
 quantity as Quantity,
 ```
 
-### UI Annotations (Projection/Metadata Extension Layer)
+### UI Annotations (Projection/Metadata Extension)
+
+Identical to managed — see full reference below.
 
 **Header info:**
 ```sql
 @UI.headerInfo: {
-  typeName: 'Travel',
-  typeNamePlural: 'Travels',
-  title: { type: #STANDARD, value: 'TravelID' },
+  typeName: 'Classification',
+  typeNamePlural: 'Classifications',
+  title: { type: #STANDARD, value: 'ClassID' },
   description: { type: #STANDARD, value: 'Description' }
 }
 ```
 
-**List report and object page field positioning:**
+**List report and object page:**
 ```sql
 @UI.lineItem: [{ position: 10 }]
 @UI.identification: [{ position: 10 }]
 @UI.selectionField: [{ position: 10 }]
-TravelID,
+ClassID,
 
 @UI.lineItem: [{ position: 20, importance: #HIGH }]
 @UI.identification: [{ position: 20 }]
-AgencyID,
-
-@UI.lineItem: [{ position: 30, criticality: 'OverallStatusCriticality' }]
-OverallStatus,
+ClassType,
 ```
 
-**Facets for object page layout:**
+**Facets:**
 ```sql
 @UI.facet: [
-  { id: 'GeneralInfo',
-    type: #COLLECTION,
-    label: 'General Information',
-    position: 10 },
-  { id: 'TravelData',
-    parentId: 'GeneralInfo',
-    type: #FIELDGROUP_REFERENCE,
-    targetQualifier: 'TravelData',
-    position: 10 },
-  { id: 'BookingTable',
-    type: #LINEITEM_REFERENCE,
-    label: 'Bookings',
-    position: 20,
-    targetElement: '_Booking' }
+  { id: 'GeneralInfo', type: #COLLECTION, label: 'General', position: 10 },
+  { id: 'Details', parentId: 'GeneralInfo', type: #FIELDGROUP_REFERENCE,
+    targetQualifier: 'Details', position: 10 },
+  { id: 'Characteristics', type: #LINEITEM_REFERENCE, label: 'Characteristics',
+    position: 20, targetElement: '_Characteristic' }
 ]
-```
-
-**Field groups:**
-```sql
-@UI.fieldGroup: [{ qualifier: 'TravelData', position: 10 }]
-AgencyID,
-
-@UI.fieldGroup: [{ qualifier: 'TravelData', position: 20 }]
-CustomerID,
 ```
 
 ### Search Annotations
 ```sql
 @Search.searchable: true
 
-// On specific fields:
 @Search.defaultSearchElement: true
 @Search.fuzzinessThreshold: 0.7
 Description,
@@ -188,50 +204,29 @@ Description,
   entity: { name: 'I_Currency', element: 'Currency' }
 }]
 CurrencyCode,
-
-@Consumption.valueHelpDefinition: [{
-  entity: { name: '/DMO/I_Agency', element: 'AgencyID' },
-  additionalBinding: [{ localElement: 'AgencyName', element: 'Name' }]
-}]
-AgencyID,
 ```
 
 ## Projection View Pattern
 
 ```sql
 @AccessControl.authorizationCheck: #NOT_REQUIRED
-@EndUserText.label: 'Travel - Projection'
+@EndUserText.label: 'Classification - Projection'
 @Search.searchable: true
 @Metadata.allowExtensions: true
 
-define root view entity ZC_TRAVEL
+define root view entity ZC_CLASSIFICATION
   provider contract transactional_query
-  as projection on ZR_TRAVEL
+  as projection on ZR_CLASSIFICATION
 {
-  key TravelUUID,
-      @Search.defaultSearchElement: true
-      TravelID,
+  key ClassID,
 
       @Search.defaultSearchElement: true
-      @ObjectModel.text.element: ['AgencyName']
-      @Consumption.valueHelpDefinition: [{ entity: { name: '/DMO/I_Agency', element: 'AgencyID' } }]
-      AgencyID,
-      _Agency.Name as AgencyName,
+      ClassType,
 
-      @Consumption.valueHelpDefinition: [{ entity: { name: '/DMO/I_Customer', element: 'CustomerID' } }]
-      CustomerID,
-
-      BeginDate,
-      EndDate,
-
-      @Semantics.amount.currencyCode: 'CurrencyCode'
-      TotalPrice,
-
-      @Consumption.valueHelpDefinition: [{ entity: { name: 'I_Currency', element: 'Currency' } }]
-      CurrencyCode,
-
+      @Search.defaultSearchElement: true
       Description,
-      OverallStatus,
+
+      Status,
 
       CreatedBy,
       CreatedAt,
@@ -239,70 +234,48 @@ define root view entity ZC_TRAVEL
       LocalLastChangedAt,
       LastChangedAt,
 
-      /* Associations */
-      _Booking : redirected to composition child ZC_BOOKING,
-      _Agency,
-      _Currency
+      _Characteristic : redirected to composition child ZC_CLASSCHAR
 }
 ```
-
-Key points for projections:
-- Use `provider contract transactional_query` for RAP projections
-- Use `redirected to composition child` for composition associations
-- Use `redirected to parent` for parent associations in child projections
-- Add `@Metadata.allowExtensions: true` to enable metadata extensions
 
 ## Metadata Extension Pattern
 
 ```sql
 @Metadata.layer: #CONSUMER
 @UI.headerInfo: {
-  typeName: 'Travel',
-  typeNamePlural: 'Travels',
-  title: { type: #STANDARD, value: 'TravelID' },
+  typeName: 'Classification',
+  typeNamePlural: 'Classifications',
+  title: { type: #STANDARD, value: 'ClassID' },
   description: { type: #STANDARD, value: 'Description' }
 }
 
-annotate view ZC_TRAVEL with
+annotate view ZC_CLASSIFICATION with
 {
   @UI.facet: [
-    { id: 'GeneralInfo', type: #COLLECTION, label: 'General Information', position: 10 },
-    { id: 'TravelDetails', parentId: 'GeneralInfo', type: #FIELDGROUP_REFERENCE,
-      targetQualifier: 'TravelDetails', position: 10 },
-    { id: 'Dates', parentId: 'GeneralInfo', type: #FIELDGROUP_REFERENCE,
-      targetQualifier: 'Dates', position: 20 },
-    { id: 'Bookings', type: #LINEITEM_REFERENCE, label: 'Bookings',
-      position: 20, targetElement: '_Booking' }
+    { id: 'General', type: #COLLECTION, label: 'General Information', position: 10 },
+    { id: 'Details', parentId: 'General', type: #FIELDGROUP_REFERENCE,
+      targetQualifier: 'Details', position: 10 },
+    { id: 'Chars', type: #LINEITEM_REFERENCE, label: 'Characteristics',
+      position: 20, targetElement: '_Characteristic' }
   ]
 
   @UI.lineItem: [{ position: 10 }]
   @UI.selectionField: [{ position: 10 }]
   @UI.identification: [{ position: 10 }]
-  TravelID;
+  ClassID;
 
-  @UI.lineItem: [{ position: 20, importance: #HIGH }]
-  @UI.fieldGroup: [{ qualifier: 'TravelDetails', position: 10 }]
-  AgencyID;
+  @UI.lineItem: [{ position: 20 }]
+  @UI.fieldGroup: [{ qualifier: 'Details', position: 10 }]
+  ClassType;
 
   @UI.lineItem: [{ position: 30, importance: #HIGH }]
-  @UI.fieldGroup: [{ qualifier: 'TravelDetails', position: 20 }]
-  CustomerID;
+  @UI.fieldGroup: [{ qualifier: 'Details', position: 20 }]
+  Description;
 
-  @UI.fieldGroup: [{ qualifier: 'Dates', position: 10 }]
-  BeginDate;
-
-  @UI.fieldGroup: [{ qualifier: 'Dates', position: 20 }]
-  EndDate;
-
-  @UI.lineItem: [{ position: 40 }]
-  TotalPrice;
-
-  @UI.lineItem: [{ position: 50, criticality: 'StatusCriticality' }]
+  @UI.lineItem: [{ position: 40, criticality: 'StatusCriticality' }]
   @UI.selectionField: [{ position: 20 }]
-  OverallStatus;
-
-  @UI.hidden: true
-  TravelUUID;
+  @UI.fieldGroup: [{ qualifier: 'Details', position: 30 }]
+  Status;
 
   @UI.hidden: true
   CreatedBy;
@@ -327,22 +300,19 @@ annotate view ZC_TRAVEL with
 1. `GetSource` to read the current CDS DDL
 2. `EditSource` to add the field in the select list
 3. Update the BDEF mapping if needed (`EditSource` on BDEF)
-4. `Activate` the CDS view, then the BDEF
+4. Update the handler `create`, `update`, and `read` methods to handle the new field
+5. `Activate` the CDS view, then the BDEF, then the class
 
 ### Adding an association
-1. Add the association definition after `as select from`
-2. Expose the association in the select list
-3. For projections, use `redirected to` syntax
-
-### Checking CDS dependencies
-Use `GetCDSDependencies` to understand what tables/views a CDS entity reads from.
+Same as managed — add association definition, expose in select list, redirect in projection.
 
 ## Validation Checklist
 
 Before activating a CDS view, verify:
-- All field aliases use CamelCase (ABAP Cloud convention)
-- Semantic annotations are on the correct fields
+- All field aliases use CamelCase
+- Semantic annotations on admin fields (handler must fill these)
 - Compositions use `composition [cardinality] of ChildEntity`
 - Parent associations use `association to parent ParentEntity`
 - Currency/quantity reference fields point to exposed fields
-- `@AccessControl.authorizationCheck` is specified (use `#NOT_REQUIRED` as default)
+- `@AccessControl.authorizationCheck` is specified
+- Business key fields have appropriate types (not UUID unless specifically needed)
